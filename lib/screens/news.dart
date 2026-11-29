@@ -118,9 +118,8 @@ class ReiheKnopf extends StatelessWidget {
           text = 'Weiter · Meldung ${sp.reiheNr} von ${sp.reiheAnzahl}';
           bild = Icons.play_arrow;
         }
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: Tooltip(
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          Tooltip(
             message: 'Künstlich erzeugte Stimme',
             child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
@@ -134,7 +133,12 @@ class ReiheKnopf extends StatelessWidget {
               onPressed: () => sp.spieleReihe([for (final m in liste) (url: m.audio, titel: m.titel)]),
             ),
           ),
-        );
+          if (!sp.inReihe && (sp.reiheFehler ?? '').isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(sp.reiheFehler!, style: KZ.meta.copyWith(color: const Color(0xFFD08A7A))),
+            ),
+        ]);
       },
     );
   }

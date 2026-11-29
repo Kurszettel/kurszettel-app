@@ -10,23 +10,19 @@ import 'theme.dart';
 class Spieler extends ChangeNotifier {
   Spieler._() {
     _player.playerStateStream.listen((st) {
-      // Reihe zu Ende: Leiste schließen und Knopf zurückstellen.
-      if (inReihe && st.processingState == ProcessingState.completed) {
-        stopp();
-        return;
+      if (inReihe) {
+        if (st.processingState == ProcessingState.ready) _reiheBereit = true;
+        // Meldung zu Ende: Pause, dann die nächste – oder Schluss nach der letzten.
+        if (st.processingState == ProcessingState.completed && _reiheBereit && !_luecke) {
+          _reiheBereit = false;
+          if (_reiheIndex + 1 < _reihe.length) {
+            _wartePause();
+          } else {
+            stopp();
+            return;
+          }
+        }
       }
-      notifyListeners();
-    });
-    _player.currentIndexStream.listen((i) {
-      // In der Wiedergabeliste liegt zwischen zwei Meldungen eine Pause: gerade Stellen sind
-      // Meldungen, ungerade die Pause vor der nächsten Meldung.
-      if (!inReihe || i == null || i < 0) return;
-      final n = (i + 1) ~/ 2;
-      if (n >= _reihe.length) return;
-      _reiheIndex = n;
-      url = _reihe[n].url;
-      titel = _reihe[n].titel;
-      zusatz = 'Meldung ${n + 1} von ${_reihe.length} · $_stimme';
       notifyListeners();
     });
   }
@@ -36,62 +32,79 @@ class Spieler extends ChangeNotifier {
   /// Pause zwischen zwei Meldungen der Reihe.
   static const _pause = Duration(seconds: 2);
 
-  /// Mehrere Meldungen nacheinander (Knopf „Letzte 7 hören“).
+  /// Mehrere Meldungen nacheinander (Knopf „Letzte 7 hören“). Die Reihe spielt jede Meldung
+  /// einzeln über denselben Weg wie „Vorlesen“ und wartet dazwischen selbst.
   List<({String url, String titel})> _reihe = const [];
   int _reiheIndex = 0;
+  int _reiheLauf = 0; // wird bei jedem Start, Sprung und Stopp erhöht; alte Wartezeiten verfallen
+  bool _reiheBereit = false; // die aktuelle Meldung ist geladen und läuft
+  bool _luecke = false; // Pause zwischen zwei Meldungen
+  bool _lueckeAngehalten = false;
+
   bool get inReihe => _reihe.isNotEmpty;
   int get reiheNr => _reiheIndex + 1;
   int get reiheAnzahl => _reihe.length;
+
+  /// Letzte Fehlermeldung der Reihe (für die Anzeige am Knopf), sonst null.
+  String? reiheFehler;
 
   /// Startet die Reihe; ein weiterer Aufruf mit laufender Reihe schaltet Pause und Weiter.
   Future<void> spieleReihe(List<({String url, String titel})> eintraege) async {
     final liste = eintraege.where((e) => e.url.isNotEmpty).toList();
     if (liste.isEmpty) return;
     if (inReihe) {
-      _player.playing ? await _player.pause() : await _player.play();
+      await umschalten();
       return;
     }
+    reiheFehler = null;
     _reihe = liste;
-    _reiheIndex = 0;
-    url = liste.first.url;
-    titel = liste.first.titel;
-    zusatz = 'Meldung 1 von ${liste.length} · $_stimme';
+    await _spieleReiheEintrag(0);
+  }
+
+  Future<void> _spieleReiheEintrag(int i) async {
+    if (!inReihe || i < 0 || i >= _reihe.length) return;
+    final lauf = ++_reiheLauf;
+    _luecke = false;
+    _lueckeAngehalten = false;
+    _reiheBereit = false;
+    _reiheIndex = i;
+    final e = _reihe[i];
+    url = e.url;
+    titel = e.titel;
+    zusatz = 'Meldung ${i + 1} von ${_reihe.length} · $_stimme';
     notifyListeners();
     try {
-      await _player.setAudioSources(
-        [
-          for (var k = 0; k < liste.length; k++) ...[
-            if (k > 0)
-              SilenceAudioSource(
-                duration: _pause,
-                tag: MediaItem(id: '${liste[k].url}#pause', title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme),
-              ),
-            AudioSource.uri(
-              Uri.parse(liste[k].url),
-              tag: MediaItem(id: liste[k].url, title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme),
-            ),
-          ],
-        ],
-        initialIndex: 0,
-        initialPosition: Duration.zero,
-      );
-      await _player.play();
-    } catch (_) {
-      _reihe = const [];
-      url = null;
-      titel = null;
-      zusatz = null;
-      notifyListeners();
+      await _player.setAudioSource(AudioSource.uri(
+        Uri.parse(e.url),
+        tag: MediaItem(id: e.url, title: e.titel, album: 'Kurzmeldungen', artist: zusatz),
+      ));
+      if (lauf != _reiheLauf) return;
+      _player.play(); // nicht abwarten: endet erst mit der Meldung
+    } catch (err) {
+      if (lauf != _reiheLauf) return;
+      reiheFehler = 'Meldung ${i + 1} ließ sich nicht abspielen: $err';
+      await stopp();
     }
+  }
+
+  void _wartePause() {
+    final lauf = ++_reiheLauf;
+    _luecke = true;
+    _lueckeAngehalten = false;
+    Future.delayed(_pause, () {
+      if (lauf != _reiheLauf || !inReihe || _lueckeAngehalten) return;
+      _spieleReiheEintrag(_reiheIndex + 1);
+    });
   }
 
   Future<void> naechste() async {
-    if (inReihe && _reiheIndex + 1 < _reihe.length) await _player.seek(Duration.zero, index: (_reiheIndex + 1) * 2);
+    if (inReihe && _reiheIndex + 1 < _reihe.length) await _spieleReiheEintrag(_reiheIndex + 1);
   }
 
   Future<void> vorige() async {
-    if (inReihe && _reiheIndex > 0) await _player.seek(Duration.zero, index: (_reiheIndex - 1) * 2);
+    if (inReihe && _reiheIndex > 0) await _spieleReiheEintrag(_reiheIndex - 1);
   }
+
   static final Spieler instanz = Spieler._();
 
   // Keine eigene Kennung für den Spieler: just_audio leitet Abrufe mit gesetzter Kennung über einen
@@ -105,13 +118,13 @@ class Spieler extends ChangeNotifier {
 
   AudioPlayer get player => _player;
   bool get aktiv => url != null;
-  bool get spielt => _player.playing;
+  bool get spielt => _luecke ? !_lueckeAngehalten : _player.playing;
 
   Future<void> spiele(String neueUrl, String neuerTitel, {String bild = '', String art = 'Kurszettel', String? hinweis}) async {
     if (neueUrl.isEmpty) return;
     // Einzelne Meldung oder Folge beendet eine laufende Reihe.
     final warReihe = inReihe;
-    _reihe = const [];
+    _beendeReihe();
     if (url == neueUrl && !warReihe) {
       _player.playing ? await _player.pause() : await _player.play();
       return;
@@ -140,10 +153,34 @@ class Spieler extends ChangeNotifier {
     }
   }
 
-  Future<void> umschalten() async => _player.playing ? _player.pause() : _player.play();
+  Future<void> umschalten() async {
+    if (_luecke) {
+      // In der Pause zwischen zwei Meldungen: anhalten oder gleich mit der nächsten weitermachen.
+      if (_lueckeAngehalten) {
+        await _spieleReiheEintrag(_reiheIndex + 1);
+      } else {
+        _lueckeAngehalten = true;
+        notifyListeners();
+      }
+      return;
+    }
+    if (_player.playing) {
+      await _player.pause();
+    } else {
+      _player.play();
+    }
+  }
+
+  void _beendeReihe() {
+    _reiheLauf++;
+    _reihe = const [];
+    _luecke = false;
+    _lueckeAngehalten = false;
+    _reiheBereit = false;
+  }
 
   Future<void> stopp() async {
-    _reihe = const [];
+    _beendeReihe();
     await _player.stop();
     url = null;
     titel = null;
