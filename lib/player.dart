@@ -110,6 +110,10 @@ class Spieler extends ChangeNotifier {
       );
       if (lauf != _reiheLauf) return;
       _player.play(); // nicht abwarten: endet erst mit der Reihe
+      // Sicherung: Läuft die Liste nach acht Sekunden nicht, einzeln spielen.
+      Future.delayed(const Duration(seconds: 8), () {
+        if (lauf == _reiheLauf && inReihe && _liste && !_reiheBereit) _spieleReiheEintrag(0);
+      });
     } catch (_) {
       if (lauf != _reiheLauf) return;
       // Liste ließ sich nicht laden: einzeln spielen wie in Fassung 0.4.2.
