@@ -15,7 +15,8 @@ class Spieler extends ChangeNotifier {
         // Meldung zu Ende: Pause, dann die nächste – oder Schluss nach der letzten.
         if (st.processingState == ProcessingState.completed && _reiheBereit && !_luecke) {
           _reiheBereit = false;
-          if (_reiheIndex + 1 < _reihe.length) {
+          // Als Wiedergabeliste endet erst die ganze Reihe; einzeln gespielt folgt die Pause.
+          if (!_liste && _reiheIndex + 1 < _reihe.length) {
             _wartePause();
           } else {
             stopp();
@@ -24,6 +25,24 @@ class Spieler extends ChangeNotifier {
         }
       }
       notifyListeners();
+    });
+    _player.currentIndexStream.listen((i) {
+      // Wiedergabeliste: gerade Stellen sind Meldungen, ungerade die Pause vor der nächsten.
+      if (!inReihe || !_liste || i == null || i < 0) return;
+      final n = (i + 1) ~/ 2;
+      if (n >= _reihe.length) return;
+      _reiheIndex = n;
+      url = _reihe[n].url;
+      titel = _reihe[n].titel;
+      zusatz = 'Meldung ${n + 1} von ${_reihe.length} · $_stimme';
+      notifyListeners();
+    });
+    _player.playbackEventStream.listen((_) {}, onError: (Object e, StackTrace st) {
+      // Fehler mitten in der Wiedergabeliste: ab der laufenden Meldung einzeln weiterspielen.
+      if (inReihe && _liste) {
+        _liste = false;
+        _spieleReiheEintrag(_reiheIndex);
+      }
     });
   }
 
@@ -38,7 +57,8 @@ class Spieler extends ChangeNotifier {
   int _reiheIndex = 0;
   int _reiheLauf = 0; // wird bei jedem Start, Sprung und Stopp erhöht; alte Wartezeiten verfallen
   bool _reiheBereit = false; // die aktuelle Meldung ist geladen und läuft
-  bool _luecke = false; // Pause zwischen zwei Meldungen
+  bool _liste = false; // Reihe läuft als Wiedergabeliste des Spielers (sonst einzeln mit Zeitgeber)
+  bool _luecke = false; // Pause zwischen zwei Meldungen (nur einzeln gespielt)
   bool _lueckeAngehalten = false;
 
   bool get inReihe => _reihe.isNotEmpty;
@@ -58,12 +78,49 @@ class Spieler extends ChangeNotifier {
     }
     reiheFehler = null;
     _reihe = liste;
-    await _spieleReiheEintrag(0);
+    // Erst als Wiedergabeliste mit stillen Zwischenstücken: Der Spieler bleibt durchgehend aktiv,
+    // das Gerät hält Verbindung und Wachzustand auch bei ausgeschaltetem Bildschirm.
+    final lauf = ++_reiheLauf;
+    _liste = true;
+    _luecke = false;
+    _lueckeAngehalten = false;
+    _reiheBereit = false;
+    _reiheIndex = 0;
+    url = liste.first.url;
+    titel = liste.first.titel;
+    zusatz = 'Meldung 1 von ${liste.length} · $_stimme';
+    notifyListeners();
+    try {
+      await _player.setAudioSources(
+        [
+          for (var k = 0; k < liste.length; k++) ...[
+            if (k > 0)
+              AudioSource.asset(
+                'assets/ton/pause-2s.mp3',
+                tag: MediaItem(id: 'pause-$k', title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme),
+              ),
+            AudioSource.uri(
+              Uri.parse(liste[k].url),
+              tag: MediaItem(id: liste[k].url, title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme),
+            ),
+          ],
+        ],
+        initialIndex: 0,
+        initialPosition: Duration.zero,
+      );
+      if (lauf != _reiheLauf) return;
+      _player.play(); // nicht abwarten: endet erst mit der Reihe
+    } catch (_) {
+      if (lauf != _reiheLauf) return;
+      // Liste ließ sich nicht laden: einzeln spielen wie in Fassung 0.4.2.
+      await _spieleReiheEintrag(0);
+    }
   }
 
-  Future<void> _spieleReiheEintrag(int i) async {
+  Future<void> _spieleReiheEintrag(int i, {int versuch = 1}) async {
     if (!inReihe || i < 0 || i >= _reihe.length) return;
     final lauf = ++_reiheLauf;
+    _liste = false;
     _luecke = false;
     _lueckeAngehalten = false;
     _reiheBereit = false;
@@ -82,6 +139,12 @@ class Spieler extends ChangeNotifier {
       _player.play(); // nicht abwarten: endet erst mit der Meldung
     } catch (err) {
       if (lauf != _reiheLauf) return;
+      if (versuch < 3) {
+        // Verbindung kann bei ausgeschaltetem Bildschirm kurz fehlen: zweimal neu versuchen.
+        await Future.delayed(const Duration(seconds: 2));
+        if (lauf != _reiheLauf) return;
+        return _spieleReiheEintrag(i, versuch: versuch + 1);
+      }
       reiheFehler = 'Meldung ${i + 1} ließ sich nicht abspielen: $err';
       await stopp();
     }
@@ -98,11 +161,21 @@ class Spieler extends ChangeNotifier {
   }
 
   Future<void> naechste() async {
-    if (inReihe && _reiheIndex + 1 < _reihe.length) await _spieleReiheEintrag(_reiheIndex + 1);
+    if (!inReihe || _reiheIndex + 1 >= _reihe.length) return;
+    if (_liste) {
+      await _player.seek(Duration.zero, index: (_reiheIndex + 1) * 2);
+    } else {
+      await _spieleReiheEintrag(_reiheIndex + 1);
+    }
   }
 
   Future<void> vorige() async {
-    if (inReihe && _reiheIndex > 0) await _spieleReiheEintrag(_reiheIndex - 1);
+    if (!inReihe || _reiheIndex <= 0) return;
+    if (_liste) {
+      await _player.seek(Duration.zero, index: (_reiheIndex - 1) * 2);
+    } else {
+      await _spieleReiheEintrag(_reiheIndex - 1);
+    }
   }
 
   static final Spieler instanz = Spieler._();
@@ -174,6 +247,7 @@ class Spieler extends ChangeNotifier {
   void _beendeReihe() {
     _reiheLauf++;
     _reihe = const [];
+    _liste = false;
     _luecke = false;
     _lueckeAngehalten = false;
     _reiheBereit = false;
