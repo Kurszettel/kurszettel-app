@@ -1,7 +1,12 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 
+import 'api.dart' show kUserAgent;
 import 'format.dart';
 import 'theme.dart';
 
@@ -68,6 +73,51 @@ class Spieler extends ChangeNotifier {
   /// Letzte Fehlermeldung der Reihe (für die Anzeige am Knopf), sonst null.
   String? reiheFehler;
 
+  /// Die Tondateien der Reihe werden gerade aufs Gerät geholt.
+  bool reiheLaedt = false;
+
+  /// Tondateien der Reihe auf dem Gerät (Adresse → Dateipfad). Die Reihe spielt von dort,
+  /// damit sie bei ausgeschaltetem Bildschirm nicht von der Verbindung abhängt.
+  final Map<String, String> _lokal = {};
+
+  AudioSource _quelle(String adresse, MediaItem marke) {
+    final pfad = _lokal[adresse];
+    if (pfad != null) return AudioSource.file(pfad, tag: marke);
+    return AudioSource.uri(Uri.parse(adresse), tag: marke);
+  }
+
+  /// Holt die Tondateien in den Zwischenspeicher der App. Was nicht gelingt, wird später gestreamt.
+  Future<void> _holeDateien(List<({String url, String titel})> liste) async {
+    if (kIsWeb) return;
+    try {
+      final ordner = Directory('${Directory.systemTemp.path}/kurszettel-reihe');
+      if (!await ordner.exists()) await ordner.create(recursive: true);
+      // Aufräumen: Dateien, die älter als zwei Tage sind.
+      final grenze = DateTime.now().subtract(const Duration(days: 2));
+      await for (final f in ordner.list()) {
+        if (f is File && (await f.lastModified()).isBefore(grenze)) {
+          try {
+            await f.delete();
+          } catch (_) {}
+        }
+      }
+      await Future.wait(liste.map((e) async {
+        try {
+          final u = Uri.parse(e.url);
+          final name = u.pathSegments.isEmpty ? 'ton' : u.pathSegments.last.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+          final marke = u.query.isEmpty ? '' : '${u.query.hashCode.toUnsigned(32)}-';
+          final datei = File('${ordner.path}/$marke$name');
+          if (!(await datei.exists()) || await datei.length() < 1000) {
+            final r = await http.get(u, headers: {'User-Agent': kUserAgent}).timeout(const Duration(seconds: 25));
+            if (r.statusCode != 200 || r.bodyBytes.length < 1000) return;
+            await datei.writeAsBytes(r.bodyBytes, flush: true);
+          }
+          _lokal[e.url] = datei.path;
+        } catch (_) {}
+      }));
+    } catch (_) {}
+  }
+
   /// Startet die Reihe; ein weiterer Aufruf mit laufender Reihe schaltet Pause und Weiter.
   Future<void> spieleReihe(List<({String url, String titel})> eintraege) async {
     final liste = eintraege.where((e) => e.url.isNotEmpty).toList();
@@ -76,7 +126,12 @@ class Spieler extends ChangeNotifier {
       await umschalten();
       return;
     }
+    if (reiheLaedt) return;
     reiheFehler = null;
+    reiheLaedt = true;
+    notifyListeners();
+    await _holeDateien(liste);
+    reiheLaedt = false;
     _reihe = liste;
     // Erst als Wiedergabeliste mit stillen Zwischenstücken: Der Spieler bleibt durchgehend aktiv,
     // das Gerät hält Verbindung und Wachzustand auch bei ausgeschaltetem Bildschirm.
@@ -99,10 +154,7 @@ class Spieler extends ChangeNotifier {
                 'assets/ton/pause-2s.mp3',
                 tag: MediaItem(id: 'pause-$k', title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme),
               ),
-            AudioSource.uri(
-              Uri.parse(liste[k].url),
-              tag: MediaItem(id: liste[k].url, title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme),
-            ),
+            _quelle(liste[k].url, MediaItem(id: liste[k].url, title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme)),
           ],
         ],
         initialIndex: 0,
@@ -135,10 +187,7 @@ class Spieler extends ChangeNotifier {
     zusatz = 'Meldung ${i + 1} von ${_reihe.length} · $_stimme';
     notifyListeners();
     try {
-      await _player.setAudioSource(AudioSource.uri(
-        Uri.parse(e.url),
-        tag: MediaItem(id: e.url, title: e.titel, album: 'Kurzmeldungen', artist: zusatz),
-      ));
+      await _player.setAudioSource(_quelle(e.url, MediaItem(id: e.url, title: e.titel, album: 'Kurzmeldungen', artist: zusatz)));
       if (lauf != _reiheLauf) return;
       _player.play(); // nicht abwarten: endet erst mit der Meldung
     } catch (err) {

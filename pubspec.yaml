@@ -1,7 +1,7 @@
 name: kurszettel
 description: "Kurszettel – Podcast-Folgen, Börsentermine und Kurzmeldungen."
 publish_to: 'none'
-version: 0.4.3+15
+version: 0.4.4+16
 
 environment:
   sdk: ^3.5.0

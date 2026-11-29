@@ -108,7 +108,10 @@ class ReiheKnopf extends StatelessWidget {
       builder: (context, _) {
         final String text;
         final IconData bild;
-        if (!sp.inReihe) {
+        if (sp.reiheLaedt) {
+          text = 'Lädt …';
+          bild = Icons.downloading;
+        } else if (!sp.inReihe) {
           text = 'Letzte ${liste.length} hören';
           bild = Icons.record_voice_over_outlined;
         } else if (sp.spielt) {
