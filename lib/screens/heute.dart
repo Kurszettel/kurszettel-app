@@ -104,6 +104,7 @@ class _HeuteSeiteState extends State<HeuteSeite> {
     if (liste.isEmpty) return [];
     return [
       _kopf('Kurzmeldungen', 'Alle', 1),
+      Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 10), child: ReiheKnopf(meldungen: n.meldungen)),
       Container(
         margin: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(color: KZ.panel, borderRadius: BorderRadius.circular(8), border: Border.all(color: KZ.linie)),

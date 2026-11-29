@@ -18,9 +18,13 @@ class NewsSeite extends StatelessWidget {
         final m = daten.meldungen;
         return ListView.separated(
           padding: const EdgeInsets.only(bottom: 24),
-          itemCount: m.length + 1,
-          separatorBuilder: (_, __) => const Divider(height: 1),
-          itemBuilder: (context, i) {
+          itemCount: m.length + 2,
+          separatorBuilder: (_, i) => i == 0 ? const SizedBox.shrink() : const Divider(height: 1),
+          itemBuilder: (context, j) {
+            if (j == 0) {
+              return Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 8), child: ReiheKnopf(meldungen: m));
+            }
+            final i = j - 1;
             if (i == m.length) {
               return Padding(
                 padding: const EdgeInsets.all(16),
@@ -53,11 +57,23 @@ class _MeldungKachel extends StatelessWidget {
     if (m.entfernt) {
       return ListTile(title: const Text('Meldung entfernt'), subtitle: m.hinweis.isEmpty ? null : Text(m.hinweis));
     }
+    final sp = Spieler.instanz;
     return InkWell(
       onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => MeldungDetail(meldung: m))),
-      child: Container(
-        decoration: BoxDecoration(border: Border(left: BorderSide(color: m.wichtig ? KZ.gold : Colors.transparent, width: 3))),
-        padding: const EdgeInsets.fromLTRB(13, 12, 4, 12),
+      child: ListenableBuilder(
+        listenable: sp,
+        builder: (context, kind) {
+          // Die gerade vorgelesene Meldung bekommt den goldenen Strich und einen helleren Grund.
+          final jetzt = sp.inReihe && m.audio.isNotEmpty && sp.url == m.audio;
+          return Container(
+            decoration: BoxDecoration(
+              color: jetzt ? KZ.panel : null,
+              border: Border(left: BorderSide(color: (m.wichtig || jetzt) ? KZ.gold : Colors.transparent, width: jetzt ? 4 : 3)),
+            ),
+            padding: const EdgeInsets.fromLTRB(13, 12, 4, 12),
+            child: kind,
+          );
+        },
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -72,6 +88,54 @@ class _MeldungKachel extends StatelessWidget {
           if (m.audio.isNotEmpty) _VorlesenKnopf(meldung: m),
         ]),
       ),
+    );
+  }
+}
+
+/// Knopf „Letzte 7 hören“: liest die neuesten Meldungen mit Tondatei nacheinander vor.
+class ReiheKnopf extends StatelessWidget {
+  const ReiheKnopf({super.key, required this.meldungen, this.hoechstens = 7});
+  final List<Meldung> meldungen;
+  final int hoechstens;
+
+  @override
+  Widget build(BuildContext context) {
+    final liste = meldungen.where((m) => !m.entfernt && m.audio.isNotEmpty).take(hoechstens).toList();
+    if (liste.length < 2) return const SizedBox.shrink();
+    final sp = Spieler.instanz;
+    return ListenableBuilder(
+      listenable: sp,
+      builder: (context, _) {
+        final String text;
+        final IconData bild;
+        if (!sp.inReihe) {
+          text = 'Letzte ${liste.length} hören';
+          bild = Icons.record_voice_over_outlined;
+        } else if (sp.spielt) {
+          text = 'Pause · Meldung ${sp.reiheNr} von ${sp.reiheAnzahl}';
+          bild = Icons.pause;
+        } else {
+          text = 'Weiter · Meldung ${sp.reiheNr} von ${sp.reiheAnzahl}';
+          bild = Icons.play_arrow;
+        }
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: Tooltip(
+            message: 'Künstlich erzeugte Stimme',
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                foregroundColor: sp.inReihe ? KZ.navy : KZ.gold,
+                backgroundColor: sp.inReihe ? KZ.gold : null,
+                side: const BorderSide(color: KZ.gold),
+                textStyle: const TextStyle(fontFamily: KZ.mono, fontSize: 12, letterSpacing: 1.2, fontWeight: FontWeight.w500),
+              ),
+              icon: Icon(bild, size: 18),
+              label: Text(text.toUpperCase()),
+              onPressed: () => sp.spieleReihe([for (final m in liste) (url: m.audio, titel: m.titel)]),
+            ),
+          ),
+        );
+      },
     );
   }
 }

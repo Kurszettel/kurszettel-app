@@ -9,7 +9,75 @@ import 'theme.dart';
 /// Läuft über just_audio_background auch bei gesperrtem Bildschirm weiter.
 class Spieler extends ChangeNotifier {
   Spieler._() {
-    _player.playerStateStream.listen((_) => notifyListeners());
+    _player.playerStateStream.listen((st) {
+      // Reihe zu Ende: Leiste schließen und Knopf zurückstellen.
+      if (inReihe && st.processingState == ProcessingState.completed) {
+        stopp();
+        return;
+      }
+      notifyListeners();
+    });
+    _player.currentIndexStream.listen((i) {
+      if (!inReihe || i == null || i < 0 || i >= _reihe.length) return;
+      _reiheIndex = i;
+      url = _reihe[i].url;
+      titel = _reihe[i].titel;
+      zusatz = 'Meldung ${i + 1} von ${_reihe.length} · $_stimme';
+      notifyListeners();
+    });
+  }
+
+  static const _stimme = 'Anna-Isabell · künstliche Stimme';
+
+  /// Mehrere Meldungen nacheinander (Knopf „Letzte 7 hören“).
+  List<({String url, String titel})> _reihe = const [];
+  int _reiheIndex = 0;
+  bool get inReihe => _reihe.isNotEmpty;
+  int get reiheNr => _reiheIndex + 1;
+  int get reiheAnzahl => _reihe.length;
+
+  /// Startet die Reihe; ein weiterer Aufruf mit laufender Reihe schaltet Pause und Weiter.
+  Future<void> spieleReihe(List<({String url, String titel})> eintraege) async {
+    final liste = eintraege.where((e) => e.url.isNotEmpty).toList();
+    if (liste.isEmpty) return;
+    if (inReihe) {
+      _player.playing ? await _player.pause() : await _player.play();
+      return;
+    }
+    _reihe = liste;
+    _reiheIndex = 0;
+    url = liste.first.url;
+    titel = liste.first.titel;
+    zusatz = 'Meldung 1 von ${liste.length} · $_stimme';
+    notifyListeners();
+    try {
+      await _player.setAudioSources(
+        [
+          for (final e in liste)
+            AudioSource.uri(
+              Uri.parse(e.url),
+              tag: MediaItem(id: e.url, title: e.titel, album: 'Kurzmeldungen', artist: _stimme),
+            ),
+        ],
+        initialIndex: 0,
+        initialPosition: Duration.zero,
+      );
+      await _player.play();
+    } catch (_) {
+      _reihe = const [];
+      url = null;
+      titel = null;
+      zusatz = null;
+      notifyListeners();
+    }
+  }
+
+  Future<void> naechste() async {
+    if (inReihe && _player.hasNext) await _player.seekToNext();
+  }
+
+  Future<void> vorige() async {
+    if (inReihe && _player.hasPrevious) await _player.seekToPrevious();
   }
   static final Spieler instanz = Spieler._();
 
@@ -28,7 +96,10 @@ class Spieler extends ChangeNotifier {
 
   Future<void> spiele(String neueUrl, String neuerTitel, {String bild = '', String art = 'Kurszettel', String? hinweis}) async {
     if (neueUrl.isEmpty) return;
-    if (url == neueUrl) {
+    // Einzelne Meldung oder Folge beendet eine laufende Reihe.
+    final warReihe = inReihe;
+    _reihe = const [];
+    if (url == neueUrl && !warReihe) {
       _player.playing ? await _player.pause() : await _player.play();
       return;
     }
@@ -59,6 +130,7 @@ class Spieler extends ChangeNotifier {
   Future<void> umschalten() async => _player.playing ? _player.pause() : _player.play();
 
   Future<void> stopp() async {
+    _reihe = const [];
     await _player.stop();
     url = null;
     titel = null;
@@ -106,14 +178,20 @@ class MiniSpieler extends StatelessWidget {
                           ],
                         ),
                       ),
-                      IconButton(tooltip: '15 Sekunden zurück', icon: const Icon(Icons.replay_10), onPressed: () => sp.springe(-15)),
+                      if (sp.inReihe)
+                        IconButton(tooltip: 'Vorige Meldung', icon: const Icon(Icons.skip_previous), onPressed: sp.vorige)
+                      else
+                        IconButton(tooltip: '15 Sekunden zurück', icon: const Icon(Icons.replay_10), onPressed: () => sp.springe(-15)),
                       IconButton(
                         tooltip: sp.spielt ? 'Pause' : 'Abspielen',
                         color: KZ.gold,
                         icon: Icon(sp.spielt ? Icons.pause_circle_filled : Icons.play_circle_filled, size: 38),
                         onPressed: sp.umschalten,
                       ),
-                      IconButton(tooltip: '30 Sekunden vor', icon: const Icon(Icons.forward_30), onPressed: () => sp.springe(30)),
+                      if (sp.inReihe)
+                        IconButton(tooltip: 'Nächste Meldung', icon: const Icon(Icons.skip_next), onPressed: sp.naechste)
+                      else
+                        IconButton(tooltip: '30 Sekunden vor', icon: const Icon(Icons.forward_30), onPressed: () => sp.springe(30)),
                       IconButton(tooltip: 'Beenden', icon: const Icon(Icons.close), onPressed: sp.stopp),
                     ],
                   ),
