@@ -18,16 +18,23 @@ class Spieler extends ChangeNotifier {
       notifyListeners();
     });
     _player.currentIndexStream.listen((i) {
-      if (!inReihe || i == null || i < 0 || i >= _reihe.length) return;
-      _reiheIndex = i;
-      url = _reihe[i].url;
-      titel = _reihe[i].titel;
-      zusatz = 'Meldung ${i + 1} von ${_reihe.length} · $_stimme';
+      // In der Wiedergabeliste liegt zwischen zwei Meldungen eine Pause: gerade Stellen sind
+      // Meldungen, ungerade die Pause vor der nächsten Meldung.
+      if (!inReihe || i == null || i < 0) return;
+      final n = (i + 1) ~/ 2;
+      if (n >= _reihe.length) return;
+      _reiheIndex = n;
+      url = _reihe[n].url;
+      titel = _reihe[n].titel;
+      zusatz = 'Meldung ${n + 1} von ${_reihe.length} · $_stimme';
       notifyListeners();
     });
   }
 
   static const _stimme = 'Anna-Isabell · künstliche Stimme';
+
+  /// Pause zwischen zwei Meldungen der Reihe.
+  static const _pause = Duration(seconds: 2);
 
   /// Mehrere Meldungen nacheinander (Knopf „Letzte 7 hören“).
   List<({String url, String titel})> _reihe = const [];
@@ -53,11 +60,17 @@ class Spieler extends ChangeNotifier {
     try {
       await _player.setAudioSources(
         [
-          for (final e in liste)
+          for (var k = 0; k < liste.length; k++) ...[
+            if (k > 0)
+              SilenceAudioSource(
+                duration: _pause,
+                tag: MediaItem(id: '${liste[k].url}#pause', title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme),
+              ),
             AudioSource.uri(
-              Uri.parse(e.url),
-              tag: MediaItem(id: e.url, title: e.titel, album: 'Kurzmeldungen', artist: _stimme),
+              Uri.parse(liste[k].url),
+              tag: MediaItem(id: liste[k].url, title: liste[k].titel, album: 'Kurzmeldungen', artist: _stimme),
             ),
+          ],
         ],
         initialIndex: 0,
         initialPosition: Duration.zero,
@@ -73,11 +86,11 @@ class Spieler extends ChangeNotifier {
   }
 
   Future<void> naechste() async {
-    if (inReihe && _player.hasNext) await _player.seekToNext();
+    if (inReihe && _reiheIndex + 1 < _reihe.length) await _player.seek(Duration.zero, index: (_reiheIndex + 1) * 2);
   }
 
   Future<void> vorige() async {
-    if (inReihe && _player.hasPrevious) await _player.seekToPrevious();
+    if (inReihe && _reiheIndex > 0) await _player.seek(Duration.zero, index: (_reiheIndex - 1) * 2);
   }
   static final Spieler instanz = Spieler._();
 
